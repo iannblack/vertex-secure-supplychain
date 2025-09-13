@@ -1,0 +1,6 @@
+training:
+  machine_type: n1-standard-4
+  image_uri: us-central1-docker.pkg.dev/your-gcp-project/mlops-secure/trainer:latest
+  args:
+    - DATA_URI=gs://your-gcp-project-ml-curated/curated.csv
+    - MODEL_DIR=gs://your-gcp-project-ml-curated/model_artifacts/run-$(date +%Y%m%d-%H%M%S)

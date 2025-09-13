@@ -1,0 +1,6 @@
+project_id: your-gcp-project
+region: us-central1
+artifact_repo: mlops-secure
+buckets:
+  raw: gs://your-gcp-project-ml-raw
+  curated: gs://your-gcp-project-ml-curated

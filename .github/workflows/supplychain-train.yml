@@ -1,0 +1,79 @@
+name: supplychain-train
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch: {}
+jobs:
+  build-sign-verify-train:
+    permissions:
+      id-token: write
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      REGION: us-central1
+      REPO: mlops-secure
+      IMAGE: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO }}/trainer:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        name: Auth to GCP via OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SA_CI_EMAIL }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.5.0
+
+      - name: Build & Push trainer image
+        run: |
+          gcloud auth configure-docker $REGION-docker.pkg.dev -q
+          docker build -t $IMAGE .
+          docker push $IMAGE
+
+      - name: Create provenance predicate
+        run: |
+          mkdir -p artifacts
+          cat > artifacts/predicate.json <<'EOF'
+          {
+            "buildType": "https://slsa.dev/container/v1",
+            "builder": {"id": "github-actions"},
+            "buildConfig": {
+              "repo": "${{ github.repository }}",
+              "ref": "${{ github.ref }}",
+              "sha": "${{ github.sha }}",
+              "workflow": "${{ github.workflow }}"
+            },
+            "metadata": { "buildInvocationId": "${{ github.run_id }}" }
+          }
+          EOF
+
+      - name: Cosign sign (keyless)
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign sign --yes $IMAGE
+
+      - name: Cosign attest (SLSA-like)
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign attest --type slsaprovenance --predicate artifacts/predicate.json $IMAGE
+
+      - name: Verify gate (signature + attestation)
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          set -e
+          cosign verify                 --certificate-oidc-issuer https://token.actions.githubusercontent.com                 --certificate-identity-regexp "https://github.com/.+"                 $IMAGE
+          cosign verify-attestation --type slsaprovenance $IMAGE
+
+      - name: Launch Vertex AI Custom Job (only if gate passed)
+        run: |
+          JOB_ID=job-${GITHUB_SHA::8}
+          gcloud ai custom-jobs create                 --region=$REGION                 --display-name=$JOB_ID                 --worker-pool-spec=machine-type=n1-standard-4,replica-count=1,container-image-uri=$IMAGE,args=DATA_URI=gs://${PROJECT_ID}-ml-curated/curated.csv,MODEL_DIR=gs://${PROJECT_ID}-ml-curated/model_artifacts/$JOB_ID
